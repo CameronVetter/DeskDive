@@ -2417,6 +2417,16 @@ pub fn lookup(locale: Locale, key: MsgKey) -> &'static str {
             "OpenAI Realtime",
             "OpenAI Realtime",
         ],
+        ProtocolAzureRealtime => [
+            "Azure Realtime transcription",
+            "Azure 实时转写",
+            "Azure リアルタイム文字起こし",
+            "Azure 실시간 전사",
+            "Transcripción en tiempo real de Azure",
+            "Transcrição em tempo real do Azure",
+            "Транскрибация Azure в реальном времени",
+            "Azure-Echtzeittranskription",
+        ],
 
         // Probe, diagnostics and human management results (40)
         ProbeTest => [
@@ -6633,6 +6643,16 @@ pub fn lookup_ascii(locale: Locale, key: MsgKey) -> &'static str {
             "OpenAI Realtime",
             "OpenAI Realtime",
             "OpenAI Realtime",
+        ],
+        ProtocolAzureRealtime => [
+            "Azure Realtime transcription",
+            "Azure shishi zhuanxie",
+            "Azure riarutaimu mojikoshi",
+            "Azure silsigan jeonsa",
+            "Transcripcion en tiempo real de Azure",
+            "Transcricao em tempo real do Azure",
+            "Transkribatsiya Azure v realnom vremeni",
+            "Azure-Echtzeittranskription",
         ],
 
         ProbeTest => [

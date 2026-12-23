@@ -109,8 +109,12 @@ fn users(cfg: &AppConfig, name: &str) -> Vec<Role> {
         .collect()
 }
 const REALTIME: &str = "openai-realtime";
+const AZURE_REALTIME: &str = "azure-realtime-transcribe";
 pub(super) fn kinds() -> Vec<&'static str> {
-    PROVIDER_KINDS.into_iter().chain([REALTIME]).collect()
+    PROVIDER_KINDS
+        .into_iter()
+        .chain([REALTIME, AZURE_REALTIME])
+        .collect()
 }
 pub(super) fn protocol(kind: &str, ui: Ui) -> String {
     let keys = [
@@ -132,6 +136,9 @@ pub(super) fn protocol(kind: &str, ui: Ui) -> String {
     ];
     if kind == REALTIME {
         return ui.text(K::ProtocolOpenAiRealtime).into();
+    }
+    if kind == AZURE_REALTIME {
+        return ui.text(K::ProtocolAzureRealtime).into();
     }
     if kind == "vlx" {
         return format!("{} / VLX", ui.text(K::ProtocolSystemOne));
@@ -362,6 +369,7 @@ impl ProviderForm {
                     | "gemini-http"
                     | "ollama"
                     | "openai-transcribe"
+                    | "azure-realtime-transcribe"
                     | "openai-decisions"
                     | "cerebras"
                     | "sglang-omni"

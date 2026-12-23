@@ -238,9 +238,17 @@ impl Transport {
     }
 
     pub(in crate::models) fn realtime(url: Url, key: Option<&str>) -> Result<Self, ModelError> {
+        Self::realtime_with_header(url, key, "authorization")
+    }
+
+    pub(in crate::models) fn realtime_with_header(
+        url: Url,
+        key: Option<&str>,
+        header: &'static str,
+    ) -> Result<Self, ModelError> {
         let mut base = url.clone();
         base.set_query(None);
-        let mut transport = Self::new(base.as_str(), key, "authorization")?;
+        let mut transport = Self::new(base.as_str(), key, header)?;
         transport.base = url;
         Ok(transport)
     }
@@ -783,6 +791,7 @@ mod tests {
             ("authorization", "Bearer not-a-real-credential"),
             ("x-goog-api-key", "not-a-real-credential"),
             ("x-api-key", "not-a-real-credential"),
+            ("api-key", "not-a-real-credential"),
         ] {
             let client = Transport::new(
                 "https://example.test/private-route",
@@ -795,6 +804,22 @@ mod tests {
             assert!(!format!("{client:?}").contains("not-a-real-credential"));
             assert!(!format!("{client:?}").contains("private-route"));
         }
+    }
+
+    #[test]
+    fn realtime_api_key_header_preserves_intent_query_and_redacts_secret() {
+        let url =
+            Url::parse("wss://resource.openai.azure.com/openai/v1/realtime?intent=transcription")
+                .unwrap();
+        let transport =
+            Transport::realtime_with_header(url, Some("not-a-real-credential"), "api-key").unwrap();
+        assert_eq!(transport.headers["api-key"], "not-a-real-credential");
+        assert!(transport.headers["api-key"].is_sensitive());
+        assert_eq!(
+            transport.url(""),
+            "wss://resource.openai.azure.com/openai/v1/realtime?intent=transcription"
+        );
+        assert!(!format!("{transport:?}").contains("not-a-real-credential"));
     }
 
     #[tokio::test]

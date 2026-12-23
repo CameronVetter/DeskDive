@@ -112,6 +112,7 @@ pub enum WireProtocol {
     OpenAiChat,
     OpenAiResponses,
     OpenAiRealtime,
+    AzureRealtimeTranscribe,
     OpenAiDecisions,
     OpenAiTranscribe,
     AnthropicMessages,
@@ -138,6 +139,7 @@ impl WireProtocol {
             | "cloud-verify" => Some(Self::OpenAiChat),
             "openai-responses" | "responses" => Some(Self::OpenAiResponses),
             "openai-realtime" | "realtime" => Some(Self::OpenAiRealtime),
+            "azure-realtime-transcribe" => Some(Self::AzureRealtimeTranscribe),
             "openai-decisions" | "decisions" => Some(Self::OpenAiDecisions),
             "openai-transcribe" | "openai-transcription" | "openai-stt" | "whisper" => {
                 Some(Self::OpenAiTranscribe)
@@ -160,6 +162,7 @@ impl WireProtocol {
             Self::OpenAiChat => "openai-chat",
             Self::OpenAiResponses => "openai-responses",
             Self::OpenAiRealtime => "openai-realtime",
+            Self::AzureRealtimeTranscribe => "azure-realtime-transcribe",
             Self::OpenAiDecisions => "openai-decisions",
             Self::OpenAiTranscribe => "openai-transcribe",
             Self::AnthropicMessages => "anthropic-messages",
@@ -179,6 +182,7 @@ impl WireProtocol {
             Self::OpenAiChat => "openai-compat",
             Self::OpenAiResponses => "openai-responses",
             Self::OpenAiRealtime => "openai-realtime",
+            Self::AzureRealtimeTranscribe => "azure-realtime-transcribe",
             Self::OpenAiDecisions => "openai-decisions",
             Self::OpenAiTranscribe => "openai-transcribe",
             Self::AnthropicMessages => "anthropic",
@@ -196,6 +200,7 @@ impl WireProtocol {
     pub fn exchange_kind(self) -> ExchangeKind {
         match self {
             Self::OpenAiRealtime
+            | Self::AzureRealtimeTranscribe
             | Self::GeminiLive
             | Self::DashScopeRealtime
             | Self::VlaMsgpack => ExchangeKind::Interactive,
@@ -441,6 +446,7 @@ impl Catalog {
             }
             "openai-responses" => WireProtocol::OpenAiResponses,
             "openai-realtime" => WireProtocol::OpenAiRealtime,
+            "azure-realtime-transcribe" => WireProtocol::AzureRealtimeTranscribe,
             "openai-decisions" => WireProtocol::OpenAiDecisions,
             "openai-transcribe" | "openai-transcription" | "openai-stt" | "whisper" => {
                 WireProtocol::OpenAiTranscribe
@@ -541,6 +547,7 @@ impl Catalog {
                 WireProtocol::OpenAiRealtime => {
                     matches!(role, CapabilityRole::Speech | CapabilityRole::Brain)
                 }
+                WireProtocol::AzureRealtimeTranscribe => role == CapabilityRole::Speech,
                 WireProtocol::OpenAiDecisions
                 | WireProtocol::SystemOne
                 | WireProtocol::LegacyVlx => {
@@ -573,6 +580,7 @@ impl Catalog {
                     kind,
                     "gemini"
                         | "gemini-live"
+                        | "azure-realtime-transcribe"
                         | "openai-realtime"
                         | "openai-transcription"
                         | "openai-transcribe"
@@ -718,6 +726,7 @@ impl Catalog {
                     | WireProtocol::OllamaChat
                     | WireProtocol::OpenAiTranscribe
                     | WireProtocol::OpenAiRealtime
+                    | WireProtocol::AzureRealtimeTranscribe
                     | WireProtocol::OpenAiDecisions
             ) || (protocol == WireProtocol::OpenAiChat
                 && matches!(
@@ -791,6 +800,19 @@ pub(crate) fn resolve_endpoint(
         return Ok(Endpoint(format!("wss://{legacy}")));
     }
     if let Some(ep) = &provider.endpoint {
+        if protocol == WireProtocol::AzureRealtimeTranscribe {
+            let url = Url::parse(ep)
+                .map_err(|_| ModelError::Config("Invalid Azure OpenAI endpoint".into()))?;
+            let host = url.host_str().unwrap_or_default();
+            if !matches!(url.scheme(), "https" | "wss")
+                || !host.to_ascii_lowercase().ends_with(".openai.azure.com")
+                || !url.path().trim_end_matches('/').ends_with("/openai/v1")
+            {
+                return Err(ModelError::Config(
+                    "Azure Realtime transcription endpoint must be an Azure OpenAI host with a base path ending in /openai/v1".into(),
+                ));
+            }
+        }
         return Ok(Endpoint(ep.clone()));
     }
     let default = match (engine, protocol) {
@@ -828,6 +850,11 @@ pub(crate) fn resolve_endpoint(
         }
         (_, WireProtocol::VlaMsgpack) => Some("ws://127.0.0.1:8765/ws"),
         (_, WireProtocol::OpenAiRealtime) => Some("wss://api.openai.com/v1/realtime"),
+        (_, WireProtocol::AzureRealtimeTranscribe) => {
+            return Err(ModelError::Config(
+                "Azure Realtime transcription requires an explicit Azure OpenAI endpoint".into(),
+            ));
+        }
         (
             EnginePresetId::OpenAi | EnginePresetId::OpenAiCompat,
             WireProtocol::OpenAiChat
@@ -948,6 +975,7 @@ fn default_env_var(
             | WireProtocol::OpenAiDecisions
             | WireProtocol::OpenAiTranscribe,
         ) if host.eq_ignore_ascii_case("api.openai.com") => Some("OPENAI_API_KEY"),
+        (_, WireProtocol::AzureRealtimeTranscribe) => Some("AZURE_OPENAI_API_KEY"),
         _ => None,
     })
 }
@@ -978,7 +1006,7 @@ fn capabilities_for(engine: EnginePresetId, protocol: WireProtocol) -> Capabilit
             prompt_caching: true,
             thinking_toggle: false,
         },
-        WireProtocol::OpenAiTranscribe => Capabilities {
+        WireProtocol::OpenAiTranscribe | WireProtocol::AzureRealtimeTranscribe => Capabilities {
             speech_input: true,
             ..Capabilities::default()
         },
@@ -1373,5 +1401,60 @@ impl SessionMeter {
     pub fn budget_guard(&self) -> BudgetGuard {
         let meter = self.clone();
         BudgetGuard::new(move || meter.exceeded())
+    }
+}
+
+#[cfg(test)]
+mod azure_realtime_tests {
+    use super::*;
+    use crate::config::ProviderConfig;
+
+    fn provider(endpoint: &str) -> ProviderConfig {
+        ProviderConfig {
+            kind: "azure-realtime-transcribe".into(),
+            endpoint: Some(endpoint.into()),
+            model: Some("gpt-live-transcribe".into()),
+            ..ProviderConfig::default()
+        }
+    }
+
+    #[test]
+    fn azure_realtime_transcribe_is_speech_only_and_uses_azure_key() {
+        let provider = provider("https://assitant-openai.openai.azure.com/openai/v1");
+        let catalog = Catalog::builtin();
+        assert!(catalog.supports_role(&provider, CapabilityRole::Speech));
+        assert!(!catalog.supports_role(&provider, CapabilityRole::Brain));
+        assert_eq!(
+            WireProtocol::from_name("azure-realtime-transcribe"),
+            Some(WireProtocol::AzureRealtimeTranscribe)
+        );
+
+        let route = catalog
+            .resolve_provider("azure_speech", &provider, CapabilityRole::Speech)
+            .unwrap();
+        assert_eq!(route.protocol, WireProtocol::AzureRealtimeTranscribe);
+        assert!(route.capabilities.speech_input);
+        assert!(!route.capabilities.duplex_audio);
+        assert_eq!(
+            route.credential,
+            CredentialRef::EnvVar("AZURE_OPENAI_API_KEY".into())
+        );
+    }
+
+    #[test]
+    fn azure_realtime_rejects_insecure_or_wrong_resource_endpoints() {
+        let catalog = Catalog::builtin();
+        for endpoint in [
+            "http://assitant-openai.openai.azure.com/openai/v1",
+            "https://assitant-openai.openai.azure.com/",
+            "https://example.invalid/openai/v1",
+        ] {
+            assert!(
+                catalog
+                    .resolve_provider("azure_speech", &provider(endpoint), CapabilityRole::Speech,)
+                    .is_err(),
+                "endpoint should be rejected: {endpoint}"
+            );
+        }
     }
 }

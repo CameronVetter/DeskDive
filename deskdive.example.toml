@@ -127,6 +127,17 @@ share_annotations = false
 # [providers.whisper.http_headers]
 # x-project = "desktop"
 
+# Azure OpenAI GPT Realtime Transcribe (`gpt-live-transcribe` deployment).
+# Speech-only; keep the Brain on its own provider. Endpoint must be the resource
+# base URL ending in /openai/v1; DeskDive adds /realtime?intent=transcription.
+# [providers.azure_speech]
+# kind = "azure-realtime-transcribe"
+# endpoint = "https://<resource>.openai.azure.com/openai/v1"
+# model = "<gpt-live-transcribe-deployment-name>"
+# api_key_env = "AZURE_OPENAI_API_KEY"
+# transcription_language = "en"
+# Then set routing.speech = "azure_speech".
+
 # Local grounding worker (one GPU worker at a time; test before enabling clicks):
 # [providers.grounder]
 # kind = "openai-grounding"

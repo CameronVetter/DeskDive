@@ -360,6 +360,7 @@ msg_keys! {
     // Protocol labels in PROVIDER_KINDS order
     ProtocolOpenAiCompat,
     ProtocolOpenAiRealtime,
+    ProtocolAzureRealtime,
     ProtocolOpenAiResponses,
     ProtocolAnthropic,
     ProtocolDeepSeekChat,

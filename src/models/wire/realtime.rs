@@ -48,6 +48,44 @@ pub(in crate::models) fn route(profile: &ProfileConfig) -> Result<Url, ModelErro
     Ok(url)
 }
 
+pub(in crate::models) fn transcription_endpoint(
+    profile: &ProfileConfig,
+) -> Result<Url, ModelError> {
+    let mut url = endpoint(profile)?;
+    url.query_pairs_mut().append_pair("intent", "transcription");
+    Ok(url)
+}
+
+fn transcription_session(model: &str, language: Option<&str>, azure: bool) -> Value {
+    let mut session = json!({
+        "type":"transcription",
+        "audio":{"input":{"format":{"type":"audio/pcm","rate":24000},
+            "transcription":{"model":model},
+            "turn_detection":if azure { Value::Null } else { json!({"type":"server_vad"}) }}}
+    });
+    if azure {
+        if let Some(language) = language {
+            session["audio"]["input"]["transcription"]["language"] = json!(language);
+        }
+    }
+    session
+}
+
+pub(in crate::models) async fn configure_transcription(
+    socket: &mut Socket,
+    model: &str,
+    language: Option<&str>,
+    azure: bool,
+) -> Result<Value, ModelError> {
+    let ack = update_session(socket, transcription_session(model, language, azure)).await?;
+    if ack["type"] != "transcription" {
+        return Err(ModelError::Protocol(
+            "Expected a transcription session".into(),
+        ));
+    }
+    Ok(ack)
+}
+
 /// Neither user input nor tools can run before the session update is acknowledged.
 pub(in crate::models) async fn update_session(
     socket: &mut Socket,
@@ -134,6 +172,8 @@ async fn setup_session(
 #[derive(Clone, Default)]
 pub(in crate::models) struct OpenAiRealtime {
     transcription: Option<String>,
+    transcription_language: Option<String>,
+    azure_transcription: bool,
     previous_sample: Option<i16>,
     pending_calls: Vec<Value>,
 }
@@ -145,24 +185,51 @@ impl OpenAiRealtime {
         motor: MotorMode,
         speech: bool,
     ) -> Result<Live, ModelError> {
-        let mut wire = Self::default();
+        let azure = profile.adapter == "azure-realtime-transcribe";
+        Self::with_transcription(profile, key, motor, speech, azure, None)
+    }
+
+    pub(in crate::models) fn azure_transcription(
+        profile: &ProfileConfig,
+        key: Option<&str>,
+        language: Option<String>,
+    ) -> Result<Live, ModelError> {
+        Self::with_transcription(profile, key, MotorMode::Unspecified, true, true, language)
+    }
+
+    fn with_transcription(
+        profile: &ProfileConfig,
+        key: Option<&str>,
+        motor: MotorMode,
+        speech: bool,
+        azure: bool,
+        language: Option<String>,
+    ) -> Result<Live, ModelError> {
+        let mut wire = Self {
+            azure_transcription: azure,
+            transcription_language: language,
+            ..Self::default()
+        };
         let url = if speech {
-            let mut url = endpoint(profile)?;
-            url.query_pairs_mut().append_pair("intent", "transcription");
             wire.transcription = Some(profile.model.clone().ok_or_else(|| {
                 ModelError::Config("Realtime transcription requires a model".into())
             })?);
-            url
+            if azure {
+                transcription_endpoint(profile)?
+            } else {
+                let mut url = endpoint(profile)?;
+                url.query_pairs_mut().append_pair("intent", "transcription");
+                url
+            }
         } else {
             route(profile)?
         };
-        Ok(Live::with_wire(
-            Transport::realtime(url, key)?,
-            wire,
-            motor,
-            true,
-            profile,
-        ))
+        let transport = if azure {
+            Transport::realtime_with_header(url, key, "api-key")?
+        } else {
+            Transport::realtime(url, key)?
+        };
+        Ok(Live::with_wire(transport, wire, motor, true, profile))
     }
 
     // 16 kHz capture to 24 kHz PCM. Retain the half-covered output sample
@@ -191,20 +258,13 @@ impl InteractiveWire for OpenAiRealtime {
     ) -> crate::models::wire::Setup<'a> {
         Box::pin(async move {
             if let Some(model) = &self.transcription {
-                let ack = update_session(
+                let ack = configure_transcription(
                     socket,
-                    json!({
-                        "type":"transcription",
-                        "audio":{"input":{"format":{"type":"audio/pcm","rate":24000},
-                            "transcription":{"model":model},"turn_detection":{"type":"server_vad"}}}
-                    }),
+                    model,
+                    self.transcription_language.as_deref(),
+                    self.azure_transcription,
                 )
                 .await?;
-                if ack["type"] != "transcription" {
-                    return Err(ModelError::Protocol(
-                        "Expected a transcription session".into(),
-                    ));
-                }
                 return negotiate(
                     &ack,
                     InteractiveCapabilities {
@@ -487,6 +547,45 @@ mod tests {
             exchange::interactive::tests::snapshot_with_memory,
         },
     };
+
+    fn profile(adapter: &str) -> ProfileConfig {
+        ProfileConfig {
+            cache: None,
+            adapter: adapter.into(),
+            model: Some("deployment-name".into()),
+            endpoint: Some("https://example.openai.azure.com/openai/v1".into()),
+            api_key_env: Some("AZURE_OPENAI_API_KEY".into()),
+            supports_store_false: None,
+            tools: None,
+            strict_confirmed_playback: None,
+            lifecycle: None,
+            thinking: None,
+            reasoning_effort: None,
+            timeout_secs: None,
+            vision_max_edge: None,
+        }
+    }
+
+    #[test]
+    fn azure_transcription_uses_v1_intent_and_no_vad() {
+        let url = transcription_endpoint(&profile("azure-realtime-transcribe")).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "wss://example.openai.azure.com/openai/v1/realtime?intent=transcription"
+        );
+        assert_eq!(
+            transcription_session("deployment-name", Some("en"), true),
+            json!({"type":"transcription","audio":{"input":{
+                "format":{"type":"audio/pcm","rate":24000},
+                "transcription":{"model":"deployment-name","language":"en"},
+                "turn_detection":null
+            }}})
+        );
+        assert_eq!(
+            transcription_session("deployment-name", None, true)["audio"]["input"]["turn_detection"],
+            Value::Null
+        );
+    }
 
     #[test]
     fn session_instructions_follow_motor_mode_and_session_kind() {

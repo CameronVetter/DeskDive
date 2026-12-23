@@ -52,7 +52,7 @@ Generic and local provider kinds do **not** silently inject hardcoded legacy mod
 - `anthropic`
 - `gemini-http`
 - `ollama`
-- `openai-transcribe`
+- `openai-transcribe`, `azure-realtime-transcribe`
 - `cerebras`
 - `sglang-omni`, `openai-grounding`
 
@@ -60,7 +60,7 @@ If `model` is omitted on these kinds, DeskDive returns a configuration error. Of
 
 ## Storing API keys privately
 
-Use environment variables (`DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) or DeskDive's owner-only credentials store (`~/.config/deskdive/env`, `chmod 600`):
+Use environment variables (`DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, `DASHSCOPE_API_KEY`, `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) or DeskDive's owner-only credentials store (`~/.config/deskdive/env`, `chmod 600`):
 
 ```sh
 # Preferred: reads one secret from stdin (never appears in process argv)
@@ -195,6 +195,7 @@ enabled = false
 - `vision_detail`: optional image detail (`auto`, `low`, `high`, or `original`); Gemini Live maps `low`/`high` to `mediaResolution`.
 - `http_headers`: optional map of non-secret public HTTP headers sent on HTTP model and transcription requests only (never on proxy handshakes or WebSocket upgrades).
 - `transcription_language`: optional BCP 47 tag sent only on Speech transcription requests, independent of `[ui] locale`.
+- `azure-realtime-transcribe`: streams PCM16 audio to the Azure OpenAI Realtime transcription session. Use the Azure deployment name (for example, a `gpt-live-transcribe` deployment) as `model`, an Azure resource endpoint ending in `/openai/v1`, and `api_key_env = "AZURE_OPENAI_API_KEY"`. This is a separate speech-only provider; it does not replace the Brain. Azure transcription sessions disable server VAD and use DeskDive's local utterance commits. Audio is sent to Azure and billed by duration.
 - `supports_store_false`: opt-in confirmation that a Responses endpoint actually honors `store: false` for client-managed replay (unverified endpoints refuse replay).
 - `tools`: explicit toggle for conversational mode (`tools = false` disables tool execution routes).
 - `strict_confirmed_playback`: when `true`, fails configuration unless the provider supports confirmed playback timing (`PlaybackPrecision::Confirmed`).
