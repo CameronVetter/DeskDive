@@ -566,6 +566,113 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn azure_transcription_uses_api_key_session_and_manual_audio_commit() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::{
+            accept_hdr_async,
+            tungstenite::{
+                Message,
+                handshake::server::{Request, Response},
+            },
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = accept_hdr_async(tcp, |request: &Request, response: Response| {
+                assert_eq!(
+                    request.uri().to_string(),
+                    "/openai/v1/realtime?intent=transcription"
+                );
+                assert_eq!(request.headers().get("api-key").unwrap(), "test-key");
+                assert!(request.headers().get("authorization").is_none());
+                Ok(response)
+            })
+            .await
+            .unwrap();
+
+            socket
+                .send(Message::text(json!({"type":"session.created"}).to_string()))
+                .await
+                .unwrap();
+            let update: Value =
+                serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            assert_eq!(update["type"], "session.update");
+            assert_eq!(update["session"]["type"], "transcription");
+            assert_eq!(
+                update["session"]["audio"]["input"]["format"],
+                json!({"type":"audio/pcm","rate":24000})
+            );
+            assert_eq!(
+                update["session"]["audio"]["input"]["transcription"],
+                json!({"model":"deployment-name","language":"en"})
+            );
+            assert!(update["session"]["audio"]["input"]["turn_detection"].is_null());
+            socket
+                .send(Message::text(
+                    json!({"type":"session.updated","session":update["session"]}).to_string(),
+                ))
+                .await
+                .unwrap();
+
+            let append: Value =
+                serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            assert_eq!(append["type"], "input_audio_buffer.append");
+            let audio = STANDARD.decode(append["audio"].as_str().unwrap()).unwrap();
+            assert_eq!(audio.len() % 2, 0);
+            let commit: Value =
+                serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            assert_eq!(commit, json!({"type":"input_audio_buffer.commit"}));
+
+            socket
+                .send(Message::text(
+                    json!({
+                        "type":"conversation.item.input_audio_transcription.completed",
+                        "transcript":"Azure realtime test"
+                    })
+                    .to_string(),
+                ))
+                .await
+                .unwrap();
+        });
+
+        let url = Url::parse(&format!(
+            "ws://{address}/openai/v1/realtime?intent=transcription"
+        ))
+        .unwrap();
+        let transport = Transport::realtime_with_header(url, Some("test-key"), "api-key").unwrap();
+        let mut socket = transport.connect("").await.unwrap();
+        let ack = configure_transcription(&mut socket, "deployment-name", Some("en"), true)
+            .await
+            .unwrap();
+        assert_eq!(ack["type"], "transcription");
+
+        let mut wire = OpenAiRealtime {
+            transcription: Some("deployment-name".into()),
+            transcription_language: Some("en".into()),
+            azure_transcription: true,
+            ..Default::default()
+        };
+        for message in [Outbound::Audio(vec![10, 20]), Outbound::Commit] {
+            for frame in wire.encode(message).now {
+                send(&mut socket, frame).await.unwrap();
+            }
+        }
+        let transcript: Value =
+            serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let events = wire.decode(transcript, &|_| false).unwrap();
+        assert!(
+            matches!(events.as_slice(), [Event::Usage(_), Event::Transcribed(text)] if text == "Azure realtime test")
+        );
+
+        server.await.unwrap();
+    }
+
     #[test]
     fn azure_transcription_uses_v1_intent_and_no_vad() {
         let url = transcription_endpoint(&profile("azure-realtime-transcribe")).unwrap();
