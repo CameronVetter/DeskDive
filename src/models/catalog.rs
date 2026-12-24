@@ -200,7 +200,6 @@ impl WireProtocol {
     pub fn exchange_kind(self) -> ExchangeKind {
         match self {
             Self::OpenAiRealtime
-            | Self::AzureRealtimeTranscribe
             | Self::GeminiLive
             | Self::DashScopeRealtime
             | Self::VlaMsgpack => ExchangeKind::Interactive,
@@ -804,22 +803,17 @@ pub(crate) fn resolve_endpoint(
             let url = Url::parse(ep)
                 .map_err(|_| ModelError::Config("Invalid Azure transcription endpoint".into()))?;
             let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
-            let secure = matches!(url.scheme(), "https" | "wss");
-            let openai_realtime = host.ends_with(".openai.azure.com")
-                && url.path().trim_end_matches('/').ends_with("/openai/v1");
-            let voice_live = [".services.ai.azure.com", ".cognitiveservices.azure.com"]
-                .iter()
-                .any(|suffix| host.ends_with(suffix))
-                && matches!(url.path(), "" | "/")
+            let deployment_base = host.ends_with(".openai.azure.com")
+                && url.path().trim_end_matches('/') == "/openai"
                 && url.query().is_none();
-            if !secure
+            if url.scheme() != "https"
                 || !url.username().is_empty()
                 || url.password().is_some()
                 || url.fragment().is_some()
-                || !(openai_realtime || voice_live)
+                || !deployment_base
             {
                 return Err(ModelError::Config(
-                    "Azure transcription endpoint must be an Azure OpenAI /openai/v1 base URL or a Foundry Voice Live resource base URL".into(),
+                    "Azure transcription endpoint must be an Azure OpenAI resource base URL ending in /openai".into(),
                 ));
             }
         }
@@ -1429,8 +1423,8 @@ mod azure_realtime_tests {
     }
 
     #[test]
-    fn azure_realtime_transcribe_is_speech_only_and_uses_azure_key() {
-        let provider = provider("https://assitant-openai.openai.azure.com/openai/v1");
+    fn azure_transcribe_is_speech_only_and_uses_azure_key() {
+        let provider = provider("https://assitant-openai.openai.azure.com/openai");
         let catalog = Catalog::builtin();
         assert!(catalog.supports_role(&provider, CapabilityRole::Speech));
         assert!(!catalog.supports_role(&provider, CapabilityRole::Brain));
@@ -1452,14 +1446,14 @@ mod azure_realtime_tests {
     }
 
     #[test]
-    fn azure_realtime_rejects_insecure_or_wrong_resource_endpoints() {
+    fn azure_transcribe_rejects_insecure_or_wrong_resource_endpoints() {
         let catalog = Catalog::builtin();
         for endpoint in [
-            "http://assitant-openai.openai.azure.com/openai/v1",
+            "http://assitant-openai.openai.azure.com/openai",
+            "https://assitant-openai.openai.azure.com/openai/v1",
             "https://assitant-openai.openai.azure.com/",
-            "https://example.invalid/openai/v1",
-            "https://assitant-openai.services.ai.azure.com/unexpected-path",
-            "https://assitant-openai.services.ai.azure.com/?api-version=v1",
+            "https://example.invalid/openai",
+            "https://assitant-openai.openai.azure.com/openai?api-version=v1",
         ] {
             assert!(
                 catalog
@@ -1471,12 +1465,12 @@ mod azure_realtime_tests {
     }
 
     #[test]
-    fn azure_transcription_accepts_foundry_voice_live_resource_base() {
-        let mut provider = provider("https://assitant-openai.services.ai.azure.com");
-        provider.model = Some("gpt-transcribe".into());
+    fn azure_transcription_accepts_deployment_style_base() {
+        let provider = provider("https://assitant-openai.openai.azure.com/openai");
         let route = Catalog::builtin()
             .resolve_provider("azure_speech", &provider, CapabilityRole::Speech)
             .unwrap();
-        assert_eq!(route.endpoint.0, "https://assitant-openai.services.ai.azure.com");
+        assert_eq!(route.endpoint.0, "https://assitant-openai.openai.azure.com/openai");
+        assert_eq!(route.protocol.exchange_kind(), ExchangeKind::Bounded);
     }
 }

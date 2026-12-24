@@ -118,16 +118,12 @@ pub(super) fn bind(
             .routed(billing, false),
         ),
         "azure-realtime-transcribe" => {
-            // Azure Realtime expects an ISO-639-1 language hint. The shared
-            // config accepts BCP-47 tags, so omit any optional region subtags.
-            let language = transcription_language(&billing)
-                .map(|tag| tag.split('-').next().unwrap_or(tag).to_owned());
-            Arc::new(
-                super::wire::realtime::OpenAiRealtime::azure_transcription(
-                    profile, api_key, language,
-                )?
-                .routed(billing, false),
-            )
+            if transcription_language(&billing).is_some_and(|tag| !valid_language_tag(tag)) {
+                return Err(ModelError::Config(
+                    "Invalid transcription language tag".into(),
+                ));
+            }
+            Arc::new(openai::Transcriber::new(profile, api_key, billing)?)
         }
         "openai-transcription" | "openai-transcribe" | "openai-stt" => {
             // A public RoutePlan can change after provider validation.

@@ -127,18 +127,18 @@ share_annotations = false
 # [providers.whisper.http_headers]
 # x-project = "desktop"
 
-# Azure Foundry Voice Live standalone transcription (`gpt-transcribe`).
-# Speech-only; keep the Brain on its own provider. DeskDive adds the
-# /voice-live/realtime?api-version=v1&intent=transcription route.
+# Azure OpenAI deployment-style Audio API transcription.
+# Despite the legacy provider kind, this sends one completed utterance per HTTP
+# request. DeskDive builds /deployments/<model>/audio/transcriptions and adds
+# api-version=2025-03-01-preview. Use an Azure OpenAI deployment base ending /openai.
 # [providers.azure_speech]
 # kind = "azure-realtime-transcribe"
-# endpoint = "https://<resource>.services.ai.azure.com"
-# model = "gpt-transcribe"
+# endpoint = "https://<resource>.openai.azure.com/openai"
+# model = "<audio-transcription deployment name>"
 # api_key_env = "AZURE_OPENAI_API_KEY"
 # transcription_language = "en"
 # Then set routing.speech = "azure_speech".
-# For Azure OpenAI Realtime deployments such as gpt-live-transcribe instead,
-# use https://<resource>.openai.azure.com/openai/v1 and the deployment name.
+# Realtime deployments use a separate WebSocket API and /openai/v1.
 
 # Local grounding worker (one GPU worker at a time; test before enabling clicks):
 # [providers.grounder]

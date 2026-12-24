@@ -262,19 +262,6 @@ pub async fn authenticate_realtime(
                     .await?;
                 wire::realtime::configure(&mut socket, serde_json::json!({})).await
             }
-            "azure-realtime-transcribe" => {
-                let model = profile.model.as_deref().ok_or_else(invalid_response)?;
-                socket = Transport::realtime_with_header(
-                    wire::realtime::transcription_endpoint(profile)?,
-                    Some(key),
-                    "api-key",
-                )?
-                .connect("")
-                .await?;
-                wire::realtime::configure_transcription(&mut socket, model, None, true)
-                    .await
-                    .map(|_| ())
-            }
             "qwen-omni-realtime" => {
                 socket =
                     Transport::realtime(brain::qwen_omni_realtime::route(profile)?, Some(key))?

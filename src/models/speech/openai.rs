@@ -45,6 +45,8 @@ pub(super) struct Transcriber {
     timeout_secs: Option<u64>,
     transport: Transport,
     model: String,
+    transcription_path: String,
+    azure_deployment: bool,
     streaming: Arc<AtomicBool>,
 }
 
@@ -55,7 +57,13 @@ impl Transcriber {
         billing: Billing,
     ) -> Result<Self, ModelError> {
         let endpoint = profile.endpoint_url()?;
-        let transport = Transport::new(endpoint, key, "authorization")?.with_http_headers(&billing);
+        let azure_deployment = profile.adapter == "azure-realtime-transcribe";
+        let header = if azure_deployment {
+            "api-key"
+        } else {
+            "authorization"
+        };
+        let transport = Transport::new(endpoint, key, header)?.with_http_headers(&billing);
         if transport.websocket() {
             return Err(ModelError::Config(
                 "Transcription requires an HTTP endpoint".into(),
@@ -64,6 +72,11 @@ impl Transcriber {
         let model = profile
             .model_id()
             .ok_or_else(|| ModelError::Config("Transcription requires a model".into()))?;
+        let transcription_path = if azure_deployment {
+            deployment_transcription_path(&model)?
+        } else {
+            "/audio/transcriptions".into()
+        };
         Ok(Self {
             billing,
             timeout_secs: profile.timeout_secs,
@@ -71,7 +84,9 @@ impl Transcriber {
                 .ok()
                 .is_some_and(|url| super::loopback(&url)),
             transport,
-            streaming: Arc::new(AtomicBool::new(model != "whisper-1")),
+            transcription_path,
+            azure_deployment,
+            streaming: Arc::new(AtomicBool::new(!azure_deployment && model != "whisper-1")),
             model,
         })
     }
@@ -85,17 +100,31 @@ impl Transcriber {
         can_upload: impl Fn() -> bool,
     ) -> Result<String, ModelError> {
         let try_stream = self.streaming.load(Ordering::Relaxed);
-        let language = super::transcription_language(&self.billing);
+        let language = super::transcription_language(&self.billing).map(|tag| {
+            if self.azure_deployment {
+                tag.split('-').next().unwrap_or(tag)
+            } else {
+                tag
+            }
+        });
         let send = async |stream| {
             let boundary = Uuid::new_v4().simple().to_string();
-            let request = self
-                .transport
-                .post("/audio/transcriptions")
+            let mut request = self.transport.post(&self.transcription_path);
+            if self.azure_deployment {
+                request = request.query(&[("api-version", "2025-03-01-preview")]);
+            }
+            let request = request
                 .header(
                     "content-type",
                     format!("multipart/form-data; boundary={boundary}"),
                 )
-                .body(multipart(&boundary, &self.model, language, &pcm, stream));
+                .body(multipart(
+                    &boundary,
+                    (!self.azure_deployment).then_some(self.model.as_str()),
+                    language,
+                    &pcm,
+                    stream,
+                ));
             // Admission can wait behind another paid request. Recheck before
             // each attempt (including retry), but keep reading an admitted
             // response: it may contain a spoken Stop.
@@ -618,18 +647,34 @@ impl Transcriber {
     }
 }
 
+fn deployment_transcription_path(deployment: &str) -> Result<String, ModelError> {
+    let mut url = url::Url::parse("https://endpoint.invalid/")
+        .map_err(|_| ModelError::Config("Invalid Azure transcription route".into()))?;
+    url.path_segments_mut()
+        .map_err(|_| ModelError::Config("Invalid Azure transcription route".into()))?
+        .pop_if_empty()
+        .push("deployments")
+        .push(deployment)
+        .push("audio")
+        .push("transcriptions");
+    Ok(url.path().to_owned())
+}
+
 // The frozen reqwest feature set omits multipart. Each upload has a fresh
-// boundary, model, optional language and stream fields, and a little-endian PCM WAV.
+// boundary, optional model/language/stream fields, and a little-endian PCM WAV.
 fn multipart(
     boundary: &str,
-    model: &str,
+    model: Option<&str>,
     language: Option<&str>,
     pcm: &[i16],
     stream: bool,
 ) -> Vec<u8> {
     let field =
         |name: &str| format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"");
-    let mut bytes = format!("{}\r\n\r\n{model}\r\n", field("model")).into_bytes();
+    let mut bytes = Vec::new();
+    if let Some(model) = model {
+        bytes.extend(format!("{}\r\n\r\n{model}\r\n", field("model")).bytes());
+    }
     if let Some(language) = language {
         bytes.extend(format!("{}\r\n\r\n{language}\r\n", field("language")).bytes());
     }
@@ -664,7 +709,41 @@ fn multipart(
 
 #[cfg(test)]
 mod tests {
-    use super::stream_rejected;
+    use super::{Transport, deployment_transcription_path, multipart, stream_rejected};
+
+    #[test]
+    fn azure_deployment_transcription_uses_deployment_route_and_api_version() {
+        let path = deployment_transcription_path("gpt-live-transcribe").unwrap();
+        assert_eq!(
+            path,
+            "/deployments/gpt-live-transcribe/audio/transcriptions"
+        );
+        let transport = Transport::new(
+            "https://assitant-openai.openai.azure.com/openai",
+            Some("test-key"),
+            "api-key",
+        )
+        .unwrap();
+        let request = transport
+            .post(&path)
+            .query(&[("api-version", "2025-03-01-preview")])
+            .build()
+            .unwrap();
+        assert_eq!(
+            request.url().as_str(),
+            "https://assitant-openai.openai.azure.com/openai/deployments/gpt-live-transcribe/audio/transcriptions?api-version=2025-03-01-preview"
+        );
+        assert_eq!(request.headers()["api-key"], "test-key");
+    }
+
+    #[test]
+    fn azure_deployment_multipart_omits_model_and_stream_fields() {
+        let body = String::from_utf8(multipart("boundary", None, Some("en"), &[], false)).unwrap();
+        assert!(!body.contains("name=\"model\""));
+        assert!(!body.contains("name=\"stream\""));
+        assert!(body.contains("name=\"language\""));
+        assert!(body.contains("name=\"file\""));
+    }
 
     #[test]
     fn retry_only_recognized_http_statuses_with_or_without_details() {
