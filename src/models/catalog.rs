@@ -802,14 +802,24 @@ pub(crate) fn resolve_endpoint(
     if let Some(ep) = &provider.endpoint {
         if protocol == WireProtocol::AzureRealtimeTranscribe {
             let url = Url::parse(ep)
-                .map_err(|_| ModelError::Config("Invalid Azure OpenAI endpoint".into()))?;
-            let host = url.host_str().unwrap_or_default();
-            if !matches!(url.scheme(), "https" | "wss")
-                || !host.to_ascii_lowercase().ends_with(".openai.azure.com")
-                || !url.path().trim_end_matches('/').ends_with("/openai/v1")
+                .map_err(|_| ModelError::Config("Invalid Azure transcription endpoint".into()))?;
+            let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+            let secure = matches!(url.scheme(), "https" | "wss");
+            let openai_realtime = host.ends_with(".openai.azure.com")
+                && url.path().trim_end_matches('/').ends_with("/openai/v1");
+            let voice_live = [".services.ai.azure.com", ".cognitiveservices.azure.com"]
+                .iter()
+                .any(|suffix| host.ends_with(suffix))
+                && matches!(url.path(), "" | "/")
+                && url.query().is_none();
+            if !secure
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.fragment().is_some()
+                || !(openai_realtime || voice_live)
             {
                 return Err(ModelError::Config(
-                    "Azure Realtime transcription endpoint must be an Azure OpenAI host with a base path ending in /openai/v1".into(),
+                    "Azure transcription endpoint must be an Azure OpenAI /openai/v1 base URL or a Foundry Voice Live resource base URL".into(),
                 ));
             }
         }
@@ -1448,6 +1458,8 @@ mod azure_realtime_tests {
             "http://assitant-openai.openai.azure.com/openai/v1",
             "https://assitant-openai.openai.azure.com/",
             "https://example.invalid/openai/v1",
+            "https://assitant-openai.services.ai.azure.com/unexpected-path",
+            "https://assitant-openai.services.ai.azure.com/?api-version=v1",
         ] {
             assert!(
                 catalog
@@ -1456,5 +1468,15 @@ mod azure_realtime_tests {
                 "endpoint should be rejected: {endpoint}"
             );
         }
+    }
+
+    #[test]
+    fn azure_transcription_accepts_foundry_voice_live_resource_base() {
+        let mut provider = provider("https://assitant-openai.services.ai.azure.com");
+        provider.model = Some("gpt-transcribe".into());
+        let route = Catalog::builtin()
+            .resolve_provider("azure_speech", &provider, CapabilityRole::Speech)
+            .unwrap();
+        assert_eq!(route.endpoint.0, "https://assitant-openai.services.ai.azure.com");
     }
 }

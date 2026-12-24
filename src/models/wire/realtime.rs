@@ -51,8 +51,23 @@ pub(in crate::models) fn route(profile: &ProfileConfig) -> Result<Url, ModelErro
 pub(in crate::models) fn transcription_endpoint(
     profile: &ProfileConfig,
 ) -> Result<Url, ModelError> {
-    let mut url = endpoint(profile)?;
-    url.query_pairs_mut().append_pair("intent", "transcription");
+    let mut url = transport::parse_endpoint(profile.endpoint_url()?)?;
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let voice_live = [".services.ai.azure.com", ".cognitiveservices.azure.com"]
+        .iter()
+        .any(|suffix| host.ends_with(suffix));
+    if voice_live {
+        url.set_scheme("wss")
+            .map_err(|_| ModelError::Config("Invalid Voice Live endpoint".into()))?;
+        url.set_path("/voice-live/realtime");
+        url.set_query(None);
+        url.query_pairs_mut()
+            .append_pair("api-version", "v1")
+            .append_pair("intent", "transcription");
+    } else {
+        url = endpoint(profile)?;
+        url.query_pairs_mut().append_pair("intent", "transcription");
+    }
     Ok(url)
 }
 
@@ -691,6 +706,15 @@ mod tests {
         assert_eq!(
             transcription_session("deployment-name", None, true)["audio"]["input"]["turn_detection"],
             Value::Null
+        );
+
+        let mut voice_live = profile("azure-realtime-transcribe");
+        voice_live.endpoint = Some("https://assitant-openai.services.ai.azure.com".into());
+        voice_live.model = Some("gpt-transcribe".into());
+        let url = transcription_endpoint(&voice_live).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "wss://assitant-openai.services.ai.azure.com/voice-live/realtime?api-version=v1&intent=transcription"
         );
     }
 
